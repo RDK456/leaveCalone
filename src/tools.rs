@@ -767,6 +767,7 @@ pub async fn install_app(app: AppHandle) -> Result<(), String> {
         if super::more::menu_on() {
             let _ = super::more::menu_write(&dst, true);
         }
+        super::single::release(); // or the installed copy sees this one and quits
         let _ = Command::new(&dst).spawn();
         app.exit(0);
         Ok(())

@@ -395,10 +395,12 @@ document.addEventListener('change', (e) => {
   if (e.target.id === 'drv') { S.moveDrive = e.target.value; render(); }
 });
 window.addEventListener('load', scan);
-// Started from Explorer's "Analyze with Lighten": open that folder.
+// Explorer's "Analyze with Lighten": open that folder, at startup or in the copy already running.
+const openFolder = async (p) => { await go('explore'); loadExplore(p); };
+listen('analyze', (e) => openFolder(e.payload));
 window.addEventListener('load', async () => {
   let p = null; try { p = await invoke('launch_path'); } catch {}
-  if (p) { await go('explore'); loadExplore(p); }
+  if (p) openFolder(p);
 });
 setInterval(() => { if (!dlg.open && !S.scanning && document.visibilityState === 'visible' && ['overview', 'clean', 'move'].includes(cur)) scan(); }, 30 * 60 * 1000);
 window.addEventListener('load', async () => {

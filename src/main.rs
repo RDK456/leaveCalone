@@ -5,6 +5,7 @@
 
 mod extra;
 mod more;
+mod single;
 mod tools;
 mod launch;
 use launch::{ps_command, sys_cmd};
@@ -1134,6 +1135,16 @@ fn apply_patch_cli(a: &[String]) {
     if let Err(e) = res { let _ = fs::write("apply-patch-error.txt", e); }
 }
 
+/// Brings the window back from the tray or the taskbar.
+fn show_window(app: &AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let arg_after = |f: &str| a.iter().position(|x| x == f).map(|i| a[i + 1..].to_vec());
@@ -1147,21 +1158,33 @@ fn main() {
     if let Some(r) = arg_after("--gen-key") { tools::gen_key(&r); return; }
     if let Some(r) = arg_after("--sign") { tools::sign_cli(&r); return; }
     if a.iter().any(|x| x == "--uninstall") { tools::do_uninstall(); return; }
+    let context = tauri::generate_context!();
+    let handoff = lighten_dir().join("open.txt");
+    // one copy only: a second launch shows the first one's window and exits
+    let Some(first) = single::claim(&context.config().identifier, &handoff, more::launch_path().as_deref()) else { return };
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::TrayIconBuilder;
-            use tauri::Manager;
             let show = MenuItem::with_id(app, "show", "Open Lighten", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;
             let mut tb = TrayIconBuilder::new().menu(&menu).tooltip("Lighten").on_menu_event(|app, e| match e.id.as_ref() {
-                "show" => { if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.set_focus(); } }
+                "show" => show_window(app),
                 "quit" => app.exit(0),
                 _ => {}
             });
             if let Some(ic) = app.default_window_icon() { tb = tb.icon(ic.clone()); }
             tb.build(app)?;
+            let app = app.handle().clone();
+            std::thread::spawn(move || {
+                while let Some(folder) = first.wait(&handoff) {
+                    show_window(&app);
+                    if let Some(p) = folder {
+                        let _ = app.emit("analyze", p);
+                    }
+                }
+            });
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -1173,7 +1196,7 @@ fn main() {
             tools::find_large, tools::find_dupes, tools::find_installers, tools::trash_files, tools::find_dev, tools::delete_dev, tools::reveal_file, tools::system_info, tools::system_task, tools::apps_list, tools::uninstall_app, tools::snapshot, tools::growth, tools::export_report, tools::install_state, tools::install_app, tools::uninstall_self,
             extra::disk_scan, extra::fast_dir, extra::disk_release, extra::onedrive_scan, extra::onedrive_free, extra::trash_log, extra::restore_trashed, extra::find_empty, extra::delete_empty, extra::find_shortcuts, extra::find_similar, extra::startup_list, extra::startup_set, extra::winsxs_analyze, extra::set_exclusions, extra::profile_dir, extra::hidden_space, extra::schedule_chkdsk,
             more::cancel_scan, more::scan_progress, more::clean_history, more::save_csv, more::last_hidden, more::shell_menu_state, more::shell_menu_set, more::launch_path, more::ai_models])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("failed to start Lighten");
 }
 
