@@ -82,7 +82,7 @@ Windows.old, hibernation file, pagefile info, Docker prune, WSL/Docker disk comp
 ![System](docs/screenshots/system.png)
 
 ### Moved folders and growth
-See everything you moved, its status, and restore it. Track free space over time and see which folders grow fastest.
+See everything you moved, its status, and restore it. Track free space over time and see which folders grow fastest. Click a grown folder to see what is new inside it, or list the biggest new files.
 
 ![Moved](docs/screenshots/moved.png)
 
@@ -90,6 +90,8 @@ See everything you moved, its status, and restore it. Track free space over time
 - Scheduled background scan via Task Scheduler, with a toast notification (installed copy only)
 - Optional auto-clean of the safe set only
 - Tray icon, close-to-tray
+- One copy at a time: opening Lighten again shows the window that is already open
+- Updates replace Lighten.exe in place and leave no extra files
 - Light and dark theme
 - An exclusion list: folders that finders and Move never touch
 - Free-space drop alert: a banner and notification when C: loses 10 GB or more, with what grew
@@ -148,7 +150,7 @@ Code signing and a winget package are documented in [docs/SIGNING.md](docs/SIGNI
 Push a tag that matches the version in `Cargo.toml`. GitHub Actions tests, builds and creates a **draft** release for you to publish. Add the optional secrets named at the top of the workflow file to include the signed update manifest and a code signature. To build the manifest by hand:
 
 ```powershell
-.\scripts\make-latest.ps1 -Exe .\Lighten.exe -Version 0.1.4 -KeyFile .\keys\update.key
+.\scripts\make-latest.ps1 -Exe .\Lighten.exe -Version 0.1.5 -KeyFile .\keys\update.key
 ```
 
 Add `-PreviousExe` and `-PreviousVersion` to also write a small patch from the last release; upload it too.
@@ -167,7 +169,7 @@ lighten.exe --sign key.txt 0.0.2 <sha256> sig.txt
 
 ## Status
 
-v0.1.4, early. Tested: scanning, cleaning (on test files), delta patching, signing, the NTFS table parser, the empty-folder, exclusion and photo-matching logic, the right-click entry and the UI. Fast scan, restore points, install and administrator-only cleaning need more testing on varied machines. Back up what matters and use the dry-run report first.
+v0.1.5, early. Tested: scanning, cleaning (on test files), delta patching, signing, the NTFS table parser, the empty-folder, exclusion and photo-matching logic, the right-click entry and the UI. Fast scan, restore points, install and administrator-only cleaning need more testing on varied machines. Back up what matters and use the dry-run report first.
 
 **Known issue:** in v0.1.3 and earlier, **Update** in the app closes Lighten without finishing. Download the new `Lighten.exe` from [Releases](https://github.com/RDK456/leaveCalone/releases/latest) instead.
 

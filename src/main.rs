@@ -1082,6 +1082,43 @@ fn build_update(m: &Manifest, exe: &Path) -> Result<Vec<u8>, String> {
     }
     Ok(b)
 }
+/// Puts `bytes` in place of the program at `exe`. Windows lets a running program be renamed, so this works on itself.
+fn swap_in(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+    let (new, old) = (exe.with_extension("new"), exe.with_extension("old"));
+    let done = fs::write(&new, bytes).and_then(|()| {
+        let _ = fs::remove_file(&old);
+        fs::rename(exe, &old)?;
+        fs::rename(&new, exe).inspect_err(|_| drop(fs::rename(&old, exe)))
+    });
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done.map_err(|e| format!("Could not replace Lighten: {e}"))
+}
+/// Removes what updating leaves behind, including the files older versions made. True when none remain.
+fn drop_leftovers(exe: &Path) -> bool {
+    ["old", "new", "bak", "update.exe"].iter().map(|x| exe.with_extension(x)).filter(|p| p.exists() && fs::remove_file(p).is_err()).count() == 0
+}
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+    #[test]
+    fn an_update_leaves_only_the_new_program() {
+        let dir = std::env::temp_dir().join(format!("lighten-swap-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Lighten.exe");
+        for (name, body) in [("Lighten.exe", "v1"), ("Lighten.bak", "older"), ("Lighten.update.exe", "stuck"), ("notes.txt", "mine")] {
+            fs::write(dir.join(name), body).unwrap();
+        }
+        swap_in(&exe, b"v2").unwrap();
+        assert!(drop_leftovers(&exe));
+        let mut left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        left.sort();
+        assert_eq!((left, fs::read(&exe).unwrap()), (vec!["Lighten.exe".to_string(), "notes.txt".to_string()], b"v2".to_vec()));
+        assert!(swap_in(&dir.join("missing.exe"), b"v3").is_err() && !dir.join("missing.new").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
 #[tauri::command]
 async fn apply_update(app: AppHandle) -> Result<(), String> {
     blocking(move || -> Result<(), String> {
@@ -1090,15 +1127,9 @@ async fn apply_update(app: AppHandle) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let bytes = build_update(&m, &exe)?;
         if bytes.len() < 1_000_000 || &bytes[..2] != b"MZ" { return Err("Update file is not a valid program".into()); }
-        let new = exe.with_extension("update.exe");
-        let bak = exe.with_extension("bak");
-        fs::write(&new, &bytes).map_err(|e| e.to_string())?;
-        let q = |p: &Path| launch::ps_quote(&p.to_string_lossy());
-        let script = format!(
-            "Copy-Item -LiteralPath '{e}' -Destination '{b}' -Force; for($i=0;$i -lt 30;$i++){{ try{{ Move-Item -LiteralPath '{n}' -Destination '{e}' -Force -ErrorAction Stop; break }}catch{{ Start-Sleep 1 }} }}; Start-Process -FilePath '{e}'",
-            e = q(&exe), b = q(&bak), n = q(&new)
-        );
-        launch::spawn_after_exit(&script).map_err(|e| e.to_string())?;
+        swap_in(&exe, &bytes)?;
+        single::release(); // or the new copy sees this one and quits
+        Command::new(&exe).spawn().map_err(|e| format!("Updated, but Lighten could not restart: {e}. Close it and open it again."))?;
         app.exit(0);
         Ok(())
     })
@@ -1176,6 +1207,17 @@ fn main() {
             });
             if let Some(ic) = app.default_window_icon() { tb = tb.icon(ic.clone()); }
             tb.build(app)?;
+            // the copy being replaced may still be closing, so try for a few seconds
+            if let Ok(exe) = std::env::current_exe() {
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        if drop_leftovers(&exe) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                });
+            }
             let app = app.handle().clone();
             std::thread::spawn(move || {
                 while let Some(folder) = first.wait(&handoff) {
