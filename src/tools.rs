@@ -86,8 +86,13 @@ pub(crate) fn hit(p: &Path, md: &fs::Metadata) -> FileHit {
     FileHit { path: p.to_string_lossy().into(), name: p.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default(), bytes: md.len(), modified: mtime(md) }
 }
 
+/// Windows' own memory files at the top of a drive: large, always in use, never to be deleted by hand.
+fn swap_file(path: &str) -> bool {
+    let l = path.to_ascii_lowercase();
+    l.get(1..3) == Some(":\\") && ["pagefile.sys", "hiberfil.sys", "swapfile.sys"].contains(&&l[3..])
+}
 #[tauri::command]
-pub async fn find_large(root: String, min_mb: u64) -> Result<Vec<FileHit>, String> {
+pub async fn find_large(root: String, min_mb: u64, since: Option<u64>) -> Result<Vec<FileHit>, String> {
     let job = Job::start();
     blocking(move || -> Result<Vec<FileHit>, String> {
         let root = root_ok(&root)?;
@@ -103,6 +108,7 @@ pub async fn find_large(root: String, min_mb: u64) -> Result<Vec<FileHit>, Strin
             });
             v
         });
+        v.retain(|h| !swap_file(&h.path) && since.map_or(true, |s| h.modified >= s));
         v.sort_by(|a, b| b.bytes.cmp(&a.bytes));
         v.truncate(200);
         job.check()?;
@@ -605,8 +611,11 @@ pub async fn snapshot(force: bool) -> Result<(), String> {
 #[derive(Serialize)]
 pub struct Growth {
     series: Vec<(u64, u64)>,
-    growers: Vec<(String, i64, u64)>,
+    /// Name, growth, size now, full path
+    growers: Vec<(String, i64, u64, String)>,
     days: u64,
+    /// When the scan that growth is measured from was taken
+    base: u64,
     /// Free space lost since its highest reading in the last 14 days, and when that was
     pub(crate) drop: u64,
     since: u64,
@@ -618,7 +627,7 @@ pub fn growth() -> Growth {
     let h = load_history();
     let series = h.iter().map(|s| (s.when, s.c_free)).collect();
     let mut growers = vec![];
-    let mut days = 0;
+    let (mut days, mut from) = (0, 0);
     let (mut drop, mut since, mut unexplained) = (0, 0, 0);
     if let Some(last) = h.last() {
         if let Some(peak) = h.iter().filter(|s| s.when < last.when && last.when - s.when <= 14 * 86400).max_by_key(|s| s.c_free) {
@@ -630,17 +639,122 @@ pub fn growth() -> Growth {
         let base = h.iter().find(|s| last.when.saturating_sub(s.when) <= 10 * 86400 && s.when < last.when).or(h.first().filter(|s| s.when < last.when));
         if let Some(b) = base {
             days = (last.when - b.when) / 86400;
+            from = b.when;
             for (k, v) in &last.sizes {
                 let d = *v as i64 - *b.sizes.get(k).unwrap_or(&0) as i64;
                 if d > 50 * 1024 * 1024 {
-                    growers.push((k.clone(), d, *v));
+                    growers.push((k.clone(), d, *v, grower_path(k)));
                 }
             }
             growers.sort_by(|a, b| b.1.cmp(&a.1));
             growers.truncate(8);
         }
     }
-    Growth { series, growers, days, drop, since, unexplained }
+    Growth { series, growers, days, base: from, drop, since, unexplained }
+}
+
+// ---------- what is new inside a grown folder ----------
+#[derive(Serialize)]
+pub struct Changed {
+    name: String,
+    path: String,
+    is_dir: bool,
+    bytes: u64,
+    /// Bytes in files created or written since then
+    recent: u64,
+}
+/// (all bytes, bytes written since `since`) under `p`. Links are not followed.
+fn weigh(p: &Path, md: &fs::Metadata, since: SystemTime) -> (u64, u64) {
+    if is_reparse(md) {
+        return (0, 0);
+    }
+    if !md.is_dir() {
+        // a copied or unpacked file keeps its old write time, so its creation time counts too
+        let new = [md.created(), md.modified()].into_iter().flatten().any(|t| t >= since);
+        return (md.len(), if new { md.len() } else { 0 });
+    }
+    let (mut all, mut new) = (0, 0);
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(md) = fs::symlink_metadata(e.path()) else { continue };
+            if is_reparse(&md) {
+                continue;
+            }
+            if md.is_dir() {
+                stack.push(e.path());
+            } else {
+                let w = weigh(&e.path(), &md, since);
+                all += w.0;
+                new += w.1;
+            }
+        }
+    }
+    (all, new)
+}
+/// The folders and files directly in `root` holding the most new data.
+fn changed_in(root: &Path, since: u64) -> std::io::Result<Vec<Changed>> {
+    let since = UNIX_EPOCH + std::time::Duration::from_secs(since);
+    let items: Vec<PathBuf> = fs::read_dir(root)?.flatten().map(|e| e.path()).collect();
+    let mut out: Vec<Changed> = std::thread::scope(|s| {
+        let threads: Vec<_> = items
+            .chunks((items.len() / 8).max(1))
+            .map(|part| {
+                s.spawn(move || {
+                    part.iter()
+                        .filter_map(|p| {
+                            let md = fs::symlink_metadata(p).ok()?;
+                            let (bytes, recent) = weigh(p, &md, since);
+                            (recent >= 1 << 20).then(|| Changed { name: p.file_name().unwrap_or_default().to_string_lossy().into(), path: p.to_string_lossy().into(), is_dir: md.is_dir(), bytes, recent })
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+    });
+    out.sort_by(|a, b| b.recent.cmp(&a.recent));
+    out.truncate(10);
+    Ok(out)
+}
+#[tauri::command]
+pub async fn grew_in(path: String, since: u64) -> Result<Vec<Changed>, String> {
+    blocking(move || changed_in(Path::new(&path), since).map_err(|e| e.to_string())).await?
+}
+/// The folder behind a name in the growth history, such as `Local\Temp`.
+fn grower_path(key: &str) -> String {
+    for (label, var) in [("~\\", "USERPROFILE"), ("Local\\", "LOCALAPPDATA"), ("Roaming\\", "APPDATA")] {
+        if let Some(rest) = key.strip_prefix(label) {
+            return envp(var).join(rest).to_string_lossy().into();
+        }
+    }
+    key.to_string()
+}
+#[cfg(test)]
+mod changed_tests {
+    #[test]
+    fn windows_memory_files_are_never_offered() {
+        assert!(super::swap_file(r"C:\pagefile.sys") && super::swap_file(r"d:\HIBERFIL.SYS"));
+        assert!(!super::swap_file(r"C:\Users\a\pagefile.sys") && !super::swap_file("C:"));
+    }
+    #[test]
+    fn only_what_was_written_since_then_is_listed() {
+        let root = std::env::temp_dir().join(format!("lighten-changed-{}", std::process::id()));
+        let put = |p: &str, mb: usize| {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![0u8; mb << 20]).unwrap();
+        };
+        put(r"quiet\old.bin", 2);
+        put(r"busy\old.bin", 2);
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        let mark = super::now();
+        put(r"busy\deep\new.bin", 3);
+        put("loose.bin", 2);
+        let found: Vec<(String, bool, u64, u64)> = super::changed_in(&root, mark).unwrap().into_iter().map(|c| (c.name, c.is_dir, c.bytes >> 20, c.recent >> 20)).collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, vec![("busy".to_string(), true, 5, 3), ("loose.bin".to_string(), false, 2, 2)]);
+    }
 }
 
 // ---------- report ----------

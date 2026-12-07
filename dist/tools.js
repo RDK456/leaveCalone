@@ -55,10 +55,67 @@ function growthHtml() {
 }
 function growthBody(g) {
   if (g.series.length < 2) return `<section><h2>Growth</h2><div class="card"><div class="empty">Needs two scans to show what grew. Lighten records one when it opens (every 6 hours) and on each scheduled scan.</div></div></section>`;
-  const rows = g.growers.map((x) => `<div class="row sm2"><div class="n"><b>${esc(x[0])}</b></div><div class="r">+${fmt(x[1])}</div><div class="r mut">${txt(x[2])}</div></div>`).join('') || '<div class="empty">Nothing grew by more than 50 MB.</div>';
-  return `<section class="two"><div><h2>Free space on C: <span>${g.series.length} scans</span></h2><div class="card" style="padding:12px 16px">${chartSvg(g.series)}</div></div>
-    <div><h2>Grew most <span>last ${g.days || 1} day(s), GB</span></h2><div class="card">${rows}</div></div></section>`;
+  if (S.grewBase !== g.base) { S.grewBase = g.base; S.grew = new Map(); S.newFiles = null; }
+  const rows = g.growers.map((x) => grewRow(x[0], x[3], true, `+${fmt(x[1])}`, x[2], 0)).join('') || '<div class="empty">Nothing grew by more than 50 MB.</div>';
+  return `<section class="two"><div><h2>Free space on C: <span>${g.series.length} scans</span></h2><div class="card" style="padding:12px 16px">${chartSvg(g.series)}</div>${newFilesHtml(g)}</div>
+    <div><h2>Grew most <span>last ${g.days || 1} day(s). Click a folder to see what is new</span></h2><div class="card">${rows}</div></div></section>`;
 }
+// A folder opens in place and lists what holds the most data written since the older scan.
+function grewRow(name, path, isDir, gain, size, depth) {
+  const open = isDir && S.grew.has(path);
+  const label = isDir ? `<button class="link" data-grew="${esc(path)}" aria-expanded="${open}">${open ? '▾' : '▸'} ${esc(name)}</button>` : `<b>${esc(name)}</b>`;
+  const row = `<div class="row sm2" style="grid-template-columns:1fr 90px 64px 64px"><div class="n" style="padding-left:${depth * 18}px" title="${esc(path)}">${label}</div><div class="r">${gain}</div><div class="r mut">${txt(size)}</div><div class="r"><button class="btn sm line" data-gshow="${esc(path)}" data-dir="${isDir ? 1 : ''}" aria-label="Show ${esc(name)} in Explorer">Show</button></div></div>`;
+  if (!open) return row;
+  const list = S.grew.get(path);
+  const note = (t) => `<div class="row sm2"><div class="n" style="padding-left:${(depth + 1) * 18}px"><small style="white-space:normal">${t}</small></div></div>`;
+  if (!list) return row + note('Looking…');
+  if (!list.length) return row + note(`No new or changed files over 1 MB since ${dateOf(S.grewBase)}.`);
+  return row + note(`New or changed since ${dateOf(S.grewBase)}${/^[a-z]:\\windows/i.test(path) ? '. Windows lists some files in two places, so sizes here can add up to more than is used' : ''}`)
+    + list.map((c) => grewRow(c.name, c.path, c.is_dir, `+${fmt(c.recent)}`, c.bytes, depth + 1)).join('');
+}
+async function toggleGrew(path) {
+  if (!S.grew.delete(path)) {
+    S.grew.set(path, null); render();
+    try { const l = await invoke('grew_in', { path, since: S.grewBase }); if (S.grew.has(path)) S.grew.set(path, l); }
+    catch (e) { S.grew.delete(path); toast(String(e), true); }
+  }
+  if (cur === 'overview') render();
+}
+// The single big files behind a sudden loss of space.
+function newFilesHtml(g) {
+  const l = S.newFiles;
+  const body = l === 'busy' ? '<div class="empty">Looking on C:…</div>'
+    : !l ? `<div class="empty">Files over 100 MB written since ${dateOf(g.base)}. <button class="link" data-ta="newfiles">Find them</button></div>`
+    : l.slice(0, 6).map((f) => `<div class="row" style="grid-template-columns:1fr 80px auto"><div class="n" title="${esc(f.path)}"><b>${esc(f.name)}</b><small>${esc(f.path)}</small></div><div class="r">${fmt(f.bytes)}</div><div class="r" style="display:flex;gap:6px"><button class="btn sm line" data-gshow="${esc(f.path)}">Show</button>${/\.(exe|dll|sys)$/i.test(f.name) ? '' : `<button class="btn sm line" data-gbin="${esc(f.path)}">Delete…</button>`}</div></div>`).join('') || '<div class="empty">No file over 100 MB is new.</div>';
+  return `<h2 style="margin-top:20px">Biggest new files <span>${Array.isArray(l) ? `${l.length} found. App program files can only be shown` : ''}</span></h2><div class="card">${body}</div>`;
+}
+async function findNewFiles() {
+  S.newFiles = 'busy'; render();
+  try { S.newFiles = await invoke('find_large', { root: 'C:\\', minMb: 100, since: S.grewBase }); }
+  catch (e) { S.newFiles = null; toast(String(e), true); }
+  if (cur === 'overview') render();
+}
+function binNewFile(path) {
+  openDlg(`<h3>Move to the Recycle Bin?</h3><div class="path">${esc(path)}</div><p class="mut">You can restore it. Space is freed when the Recycle Bin is emptied.</p><div class="foot"><button class="btn line" data-close>Cancel</button><button class="btn pri" id="go">Move to Recycle Bin</button></div>`);
+  $('#go').onclick = async () => {
+    dlg.close();
+    try {
+      const r = await invoke('trash_files', { paths: [path], permanent: false });
+      if (r.done) S.newFiles = S.newFiles.filter((f) => f.path !== path);
+      toast(r.done ? 'Moved to the Recycle Bin' : 'Not deleted: it is in use or in a protected folder', !r.done);
+    } catch (e) { toast(String(e), true); }
+    render();
+  };
+}
+document.addEventListener('click', (e) => {
+  const open = e.target.closest('[data-grew]');
+  if (open) return toggleGrew(open.dataset.grew);
+  const show = e.target.closest('[data-gshow]');
+  if (show) return invoke(show.dataset.dir ? 'open_in_explorer' : 'reveal_file', { path: show.dataset.gshow });
+  const bin = e.target.closest('[data-gbin]');
+  if (bin) return binNewFile(bin.dataset.gbin);
+  if (e.target.closest('[data-ta="newfiles"]')) return findNewFiles();
+});
 async function loadGrowth() { try { S.growth = await invoke('growth'); } catch {} if (cur === 'overview') render(); }
 window.afterScan = () => { invoke('snapshot', { force: false }).then(loadGrowth).catch(() => {}); loadGrowth(); loadExtras(); };
 
