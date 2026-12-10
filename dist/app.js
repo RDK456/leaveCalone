@@ -269,12 +269,28 @@ const dlg = $('#dlg');
 function openDlg(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
 dlg.addEventListener('click', (e) => { if (e.target.dataset.close !== undefined && !dlg.dataset.lock) dlg.close(); });
 const STEPS = { copy: 'Copy files', verify: 'Verify every file', swap: 'Set original aside', link: 'Create link', clean: 'Remove old copy', unlink: 'Remove link' };
-function stepsHtml(keys) { return `<ol class="steps">${keys.map((k) => `<li data-k="${k}">${STEPS[k]}</li>`).join('')}</ol>`; }
+function movingHtml(title, path, keys) {
+  return `<h3>${title}</h3><div class="path">${esc(path)}</div>
+    <progress id="mbar" aria-label="Move progress"></progress><p class="mut" id="mstat">Measuring the folder…</p>
+    <ol class="steps">${keys.map((k) => `<li data-k="${k}">${STEPS[k]}</li>`).join('')}</ol><p class="note">Keep this window open.</p>`;
+}
+let copyStarted = 0;
 listen('move-step', (e) => {
-  const li = dlg.querySelector(`li[data-k="${e.payload.key}"]`); if (!li) return;
-  let seen = true;
-  dlg.querySelectorAll('li').forEach((x) => { if (x === li) { x.className = 'cur'; seen = false; } else if (seen) x.className = 'done'; });
+  const all = [...dlg.querySelectorAll('.steps li')];
+  const i = all.findIndex((x) => x.dataset.k === e.payload.key); if (i < 0) return;
+  all.forEach((x, n) => { x.className = n < i ? 'done' : n === i ? 'cur' : ''; });
+  copyStarted = Date.now();
+  $('#mbar').removeAttribute('value'); // no figure for this step: the bar just runs
+  $('#mstat').textContent = `Step ${i + 1} of ${all.length}: ${e.payload.text}`;
 });
+listen('move-progress', (e) => {
+  const bar = $('#mbar'), { done, total } = e.payload; if (!bar || !total) return;
+  const f = Math.min(done / total, 1), secs = (Date.now() - copyStarted) / 1000;
+  const left = secs > 10 && f > 0.02 && f < 1 ? (secs * (1 - f)) / f : 0;
+  bar.value = f;
+  $('#mstat').textContent = `${txt(Math.min(done, total))} of ${txt(total)} · ${Math.floor(f * 100)}%${!left ? '' : left < 60 ? ' · under a minute left' : ` · about ${Math.ceil(left / 60)} min left`}`;
+});
+dlg.addEventListener('cancel', (e) => { if ($('#mbar')) e.preventDefault(); }); // Esc must not hide a running move
 
 async function doMove(path) {
   const dr = otherDrives();
@@ -292,7 +308,7 @@ async function doMove(path) {
     $('#mdrv').onchange = (ev) => { S.moveDrive = ev.target.value; show(); };
     $('#go').onclick = async () => {
       dlg.dataset.lock = '1';
-      openDlg(`<h3>Moving…</h3><p class="mut">${esc(p.src)}</p>${stepsHtml(['copy', 'verify', 'swap', 'link', 'clean'])}<p class="note">Keep this window open.</p>`);
+      openDlg(movingHtml('Moving…', p.src, ['copy', 'verify', 'swap', 'link', 'clean']));
       try {
         await invoke('move_folder', { src: p.src, drive: S.moveDrive });
         delete dlg.dataset.lock; dlg.close(); toast(`Moved ${txt(p.bytes)} to ${S.moveDrive}`);
@@ -309,7 +325,7 @@ async function doBack(path) {
     <div class="foot"><button class="btn line" data-close>Cancel</button><button class="btn pri" id="go">Move back</button></div>`);
   $('#go').onclick = async () => {
     dlg.dataset.lock = '1';
-    openDlg(`<h3>Moving back…</h3>${stepsHtml(['unlink', 'copy', 'verify', 'clean'])}`);
+    openDlg(movingHtml('Moving back…', path, ['unlink', 'copy', 'verify', 'clean']));
     try { await invoke('move_back', { src: path }); delete dlg.dataset.lock; dlg.close(); toast('Moved back'); S.moved = await invoke('moved_list'); await refreshDrives(); }
     catch (e) { delete dlg.dataset.lock; openDlg(`<h3>Not moved back</h3><div class="problems">${esc(e)}</div><div class="foot"><button class="btn pri" data-close>Close</button></div>`); }
     render();

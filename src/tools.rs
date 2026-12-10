@@ -86,10 +86,10 @@ pub(crate) fn hit(p: &Path, md: &fs::Metadata) -> FileHit {
     FileHit { path: p.to_string_lossy().into(), name: p.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default(), bytes: md.len(), modified: mtime(md) }
 }
 
-/// Windows' own memory files at the top of a drive: large, always in use, never to be deleted by hand.
+/// Windows' own files at the top of a drive (memory files, `$MFT` and other `$` bookkeeping): never to be deleted by hand.
 fn swap_file(path: &str) -> bool {
     let l = path.to_ascii_lowercase();
-    l.get(1..3) == Some(":\\") && ["pagefile.sys", "hiberfil.sys", "swapfile.sys"].contains(&&l[3..])
+    l.get(1..3) == Some(":\\") && (["pagefile.sys", "hiberfil.sys", "swapfile.sys"].contains(&&l[3..]) || l[3..].starts_with('$'))
 }
 #[tauri::command]
 pub async fn find_large(root: String, min_mb: u64, since: Option<u64>) -> Result<Vec<FileHit>, String> {
@@ -736,6 +736,7 @@ mod changed_tests {
     fn windows_memory_files_are_never_offered() {
         assert!(super::swap_file(r"C:\pagefile.sys") && super::swap_file(r"d:\HIBERFIL.SYS"));
         assert!(!super::swap_file(r"C:\Users\a\pagefile.sys") && !super::swap_file("C:"));
+        assert!(super::swap_file(r"C:\$MFT") && super::swap_file(r"C:\$Extend\$UsnJrnl") && !super::swap_file(r"C:\Users\a\$x.bin"));
     }
     #[test]
     fn only_what_was_written_since_then_is_listed() {

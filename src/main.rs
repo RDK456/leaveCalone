@@ -14,8 +14,8 @@ use std::os::windows::fs::MetadataExt;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use sysinfo::{Disks, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter};
@@ -575,15 +575,44 @@ fn save_journal(v: &[MoveRec]) -> Result<(), String> {
     fs::write(journal_path(), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
 }
 
-fn robocopy(src: &Path, dest: &Path) -> Result<(), String> {
-    let o = sys_cmd("robocopy")
+/// Bytes under `root` as the folder listing shows them: cheap enough to ask again and again during a copy.
+fn listed_bytes(root: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            if is_reparse(&md) { continue; }
+            if md.is_dir() { stack.push(e.path()); } else { total += md.len(); }
+        }
+    }
+    total
+}
+/// Copies `src` into `dest`, telling `copied` how many bytes have arrived while it runs.
+fn robocopy(src: &Path, dest: &Path, mut copied: impl FnMut(u64)) -> Result<(), String> {
+    let mut child = sys_cmd("robocopy")
         .arg(src).arg(dest)
         .args(["/E", "/COPY:DAT", "/DCOPY:DAT", "/R:1", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"])
-        .output().map_err(|e| e.to_string())?;
-    match o.status.code() {
-        Some(c) if c < 8 => Ok(()),
+        .stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|e| e.to_string())?;
+    let mut next = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? { break s; }
+        if Instant::now() >= next {
+            let t = Instant::now();
+            copied(listed_bytes(dest));
+            // Big trees take long to walk: never spend more than a fifth of the time measuring.
+            next = Instant::now() + (t.elapsed() * 4).max(Duration::from_millis(700));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    match status.code() {
+        Some(c) if c < 8 => { copied(listed_bytes(dest)); Ok(()) }
         c => Err(format!("robocopy failed (code {c:?})")),
     }
+}
+fn progress(app: &AppHandle, done: u64, total: u64) {
+    let _ = app.emit("move-progress", serde_json::json!({ "done": done, "total": total }));
 }
 fn same(a: Sz, b: Sz) -> bool {
     a.bytes == b.bytes && a.files == b.files
@@ -678,7 +707,7 @@ async fn move_folder(app: AppHandle, src: String, drive: String) -> Result<MoveR
         step(&app, "copy", &format!("Copying {} files", before.files));
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         let abort_copy = |msg: String| -> String { let _ = fs::remove_dir_all(&dest); msg };
-        if let Err(e) = robocopy(&srcp, &dest) { return Err(abort_copy(e)); }
+        if let Err(e) = robocopy(&srcp, &dest, |n| progress(&app, n, before.bytes)) { return Err(abort_copy(e)); }
 
         step(&app, "verify", "Checking file count and size match");
         let after = dir_size(&dest, 0);
@@ -691,15 +720,21 @@ async fn move_folder(app: AppHandle, src: String, drive: String) -> Result<MoveR
             return Err(abort_copy(format!("Folder is in use, original left untouched ({e})")));
         }
         step(&app, "link", "Creating the link");
+        // The copy is only dropped once the original is back where it was.
+        let restore = |why: String| -> String {
+            match fs::rename(&old, &srcp) {
+                Ok(()) => abort_copy(format!("{why}. Original restored.")),
+                Err(e) => format!("{why}. The original is now at {} ({e}); a copy is at {}.", old.display(), dest.display()),
+            }
+        };
         if let Err(e) = mk_junction(&srcp, &dest) {
-            let _ = fs::rename(&old, &srcp);
-            return Err(abort_copy(format!("Link failed, original restored ({e})")));
+            return Err(restore(format!("Link failed ({e})")));
         }
-        let linked = fs::symlink_metadata(&srcp).map(|m| is_reparse(&m)).unwrap_or(false) && same(before, dir_size(&srcp, 0));
-        if !linked {
+        let is_link = fs::symlink_metadata(&srcp).map(|m| is_reparse(&m)).unwrap_or(false);
+        let seen = dir_size(&srcp, 0);
+        if !is_link || !same(before, seen) {
             let _ = fs::remove_dir(&srcp);
-            let _ = fs::rename(&old, &srcp);
-            return Err(abort_copy("Link check failed, original restored".into()));
+            return Err(restore(format!("Link check failed (link: {is_link}; through it {} of {} files, {} of {} bytes)", seen.files, before.files, seen.bytes, before.bytes)));
         }
         step(&app, "clean", "Removing the old copy");
         let leftover = fs::remove_dir_all(&old).is_err() && old.exists();
@@ -750,7 +785,7 @@ async fn move_back(app: AppHandle, src: String) -> Result<(), String> {
         let relink = |msg: String| -> String { let _ = fs::remove_dir_all(&s); let _ = mk_junction(&s, &d); msg };
         step(&app, "copy", "Copying back");
         fs::create_dir_all(&s).map_err(|e| relink(e.to_string()))?;
-        robocopy(&d, &s).map_err(&relink)?;
+        robocopy(&d, &s, |n| progress(&app, n, before.bytes)).map_err(&relink)?;
         step(&app, "verify", "Checking file count and size match");
         if !same(before, dir_size(&s, 0)) { return Err(relink("Copy check failed, link restored".into())); }
         step(&app, "clean", "Removing the copy on the other drive");
@@ -1240,6 +1275,26 @@ fn main() {
             more::cancel_scan, more::scan_progress, more::clean_history, more::save_csv, more::last_hidden, more::shell_menu_state, more::shell_menu_set, more::launch_path, more::ai_models])
         .run(context)
         .expect("failed to start Lighten");
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    #[test]
+    fn a_copy_reports_progress_and_reads_the_same_through_a_link() {
+        let root = std::env::temp_dir().join(format!("lighten-copy-{}", std::process::id()));
+        let (src, dest, link) = (root.join("src"), root.join("dest"), root.join("link"));
+        fs::create_dir_all(src.join("a").join("b")).unwrap();
+        fs::write(src.join("a").join("one.bin"), vec![1u8; 3000]).unwrap();
+        fs::write(src.join("a").join("b").join("two.bin"), vec![2u8; 5000]).unwrap();
+        let mut seen = vec![];
+        robocopy(&src, &dest, |n| seen.push(n)).unwrap();
+        assert_eq!(seen.last(), Some(&8000));
+        mk_junction(&link, &dest).unwrap();
+        assert!(same(dir_size(&src, 0), dir_size(&link, 0)));
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 #[cfg(test)]

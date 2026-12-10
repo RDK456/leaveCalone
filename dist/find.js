@@ -143,13 +143,13 @@ function findDo() {
   $('#go').onclick = async () => {
     $('#go').disabled = true; $('#go').textContent = 'Working…';
     try {
-      let msg;
+      let msg, kept = 0;
       if (kind === 'dev') { const r = await invoke('delete_dev', { paths }); msg = `${r.done} done${r.failed ? `, ${r.failed} skipped` : ''}, freed ${txt(r.freed)}`; }
       else if (kind === 'empty') { const r = await invoke('delete_empty', { paths }); msg = `${r.done} folder(s) removed${r.failed ? `, ${r.failed} kept` : ''}`; }
       else if (kind === 'od') { const r = await invoke('onedrive_free', { paths }); msg = `${r.done} file(s) now online-only, ${txt(r.freed)} freed${r.failed ? `, ${r.failed} refused` : ''}`; }
       else if (kind === 'undo') { const n = await invoke('restore_trashed', { paths }); msg = `${n} file(s) restored`; }
-      else { const r = await invoke('trash_files', { paths, permanent: perm }); msg = `${r.done} done${r.failed ? `, ${r.failed} skipped` : ''}${perm ? `, freed ${txt(r.freed)}` : ', in the Recycle Bin'}`; }
-      dlg.close(); toast(msg);
+      else { const r = await invoke('trash_files', { paths, permanent: perm }); kept = r.failed; msg = `${r.done} done${r.failed ? `, ${r.failed} not deleted: open in another program, or protected. Close it and try again` : ''}${perm ? `, freed ${txt(r.freed)}` : ', in the Recycle Bin'}`; }
+      dlg.close(); toast(msg, kept > 0);
       await refreshDrives(); await findRun();
     } catch (e) { dlg.close(); toast(String(e), true); }
   };
