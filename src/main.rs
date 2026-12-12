@@ -634,23 +634,55 @@ struct MovePlan {
     dest_free: u64,
     problems: Vec<String>,
 }
-fn plan(src: &str, drive: &str) -> Result<MovePlan, String> {
+/// A full path on a lettered drive, with no `..` in it.
+fn on_drive(p: &Path) -> bool {
+    p.is_absolute() && p.to_string_lossy().get(1..2) == Some(":") && !p.components().any(|c| c.as_os_str() == "..")
+}
+/// Folders a picked move must leave alone, whether as what moves or where it goes: Windows' own, installed
+/// programs below their top folder, other people's profiles, and anything that contains one of those.
+fn off_limits(p: &Path) -> bool {
+    let inside = |b: &Path| strip_ci(p, b).is_some();
+    let holds = |b: &Path| !b.as_os_str().is_empty() && strip_ci(b, p).is_some();
+    let (win, data, prof) = (envp("SystemRoot"), envp("ProgramData"), envp("USERPROFILE"));
+    let pf = [envp("ProgramFiles"), envp("ProgramFiles(x86)")];
+    let users = prof.parent().map(Path::to_path_buf).unwrap_or_default();
+    p.parent().is_none()
+        || [&win, &data, &prof, &pf[0], &pf[1]].iter().any(|b| holds(b))
+        || inside(&win) || inside(&data) || pf.iter().any(|b| inside(b))
+        || (inside(&users) && !inside(&prof))
+        || p.components().any(|c| ["$recycle.bin", "system volume information"].contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str()))
+}
+/// Where `src` lands when the person picks `to`: the folder itself when new or empty, else a folder inside it.
+fn picked_dest(src: &Path, to: &Path) -> PathBuf {
+    let empty = !to.exists() || fs::read_dir(to).map(|mut r| r.next().is_none()).unwrap_or(false);
+    match src.file_name() {
+        Some(n) if !empty || to.parent().is_none() => to.join(n),
+        _ => to.to_path_buf(),
+    }
+}
+/// `to` is a destination folder the person typed. Without it the folder goes to `<drive>:\Lighten\…`.
+fn plan(src: &str, drive: &str, to: Option<&str>) -> Result<MovePlan, String> {
     let src = PathBuf::from(src);
     let prof = envp("USERPROFILE");
     let mut problems = vec![];
     let mut rel = strip_ci(&src, &prof);
-    if src.components().any(|c| c.as_os_str() == "..") || !src.is_absolute() {
+    if !on_drive(&src) {
         return Err("Path must be absolute".into());
     }
+    let mut in_pf = false;
     for b in [envp("ProgramFiles"), envp("ProgramFiles(x86)")] {
         if let Some(r) = strip_ci(&src, &b) {
             if r.components().count() == 1 {
                 rel = Some(PathBuf::from(b.file_name().unwrap_or_default()).join(r));
+                in_pf = true;
             }
         }
     }
     let rel = match rel {
         Some(r) if r.components().count() >= 1 => r,
+        // any other folder may move too, once a destination is picked for it
+        _ if to.is_some() && !off_limits(&src) => PathBuf::from(src.file_name().unwrap_or_default()),
+        _ if to.is_some() => return Err("This folder belongs to Windows, installed programs or another account, and cannot be moved".into()),
         _ => return Err("Only folders in your profile or directly inside Program Files can be moved".into()),
     };
     if denied(&src) {
@@ -660,16 +692,27 @@ fn plan(src: &str, drive: &str) -> Result<MovePlan, String> {
         problems.push("This folder is on your exclusion list".into());
     }
     let md = fs::symlink_metadata(&src).map_err(|e| format!("Cannot read folder: {e}"))?;
-    if !md.is_dir() { problems.push("Not a folder".into()); }
     if is_reparse(&md) { problems.push("Already a link".into()); }
+    else if !md.is_dir() { problems.push("Not a folder".into()); }
     let sd = lc(&src).chars().next().unwrap_or('c');
-    let dd = drive.trim_end_matches(['\\', ':']).to_lowercase().chars().next().unwrap_or('c');
+    let picked = to.map(|t| PathBuf::from(t.trim().trim_end_matches('\\').to_string() + "\\"));
+    if let Some(t) = &picked {
+        if !on_drive(t) { return Err("Type the destination as a full path, like E:\\Games".into()); }
+    }
+    let dd = picked.as_ref().map(|t| lc(t)).unwrap_or_else(|| drive.to_lowercase()).chars().next().unwrap_or('c');
     if sd == dd { problems.push("Destination must be a different drive".into()); }
     let root = PathBuf::from(format!("{}:\\", dd.to_ascii_uppercase()));
     let d = drives();
     let free = d.iter().find(|x| x.letter.to_lowercase().starts_with(dd)).map(|x| x.free).unwrap_or(0);
     if free == 0 { problems.push("Destination drive not found".into()); }
-    let dest = root.join("Lighten").join(&rel);
+    let dest = match &picked {
+        Some(t) => picked_dest(&src, &t.components().collect::<PathBuf>()),
+        None => root.join("Lighten").join(&rel),
+    };
+    // the destination passes the same rules as a source
+    if picked.is_some() && off_limits(&dest) {
+        problems.push("Pick a destination outside Windows, Program Files and other accounts".into());
+    }
     if dest.exists() && fs::read_dir(&dest).map(|mut r| r.next().is_some()).unwrap_or(true) {
         problems.push("Destination already exists and is not empty".into());
     }
@@ -678,7 +721,7 @@ fn plan(src: &str, drive: &str) -> Result<MovePlan, String> {
     if sz.bytes + sz.bytes / 20 > free { problems.push("Not enough free space on destination".into()); }
     let busy = busy_in(&src, &running_procs());
     if !busy.is_empty() { problems.push(format!("Still running: {}. Close it first", busy.join(", "))); }
-    if rel.starts_with("Program Files") {
+    if in_pf || to.is_some() {
         let sv = tools::services_in(&src);
         if !sv.is_empty() { problems.push(format!("A service from this app is running: {}. Stop it first", sv.join(", "))); }
     }
@@ -686,14 +729,14 @@ fn plan(src: &str, drive: &str) -> Result<MovePlan, String> {
     Ok(MovePlan { src: src.to_string_lossy().into(), dest: dest.to_string_lossy().into(), bytes: sz.bytes, files: sz.files, dest_free: free, problems })
 }
 #[tauri::command]
-async fn plan_move(src: String, drive: String) -> Result<MovePlan, String> {
-    blocking(move || plan(&src, &drive)).await?
+async fn plan_move(src: String, drive: String, to: Option<String>) -> Result<MovePlan, String> {
+    blocking(move || plan(&src, &drive, to.as_deref())).await?
 }
 
 #[tauri::command]
-async fn move_folder(app: AppHandle, src: String, drive: String) -> Result<MoveRec, String> {
+async fn move_folder(app: AppHandle, src: String, drive: String, to: Option<String>) -> Result<MoveRec, String> {
     blocking(move || -> Result<MoveRec, String> {
-        let p = plan(&src, &drive)?;
+        let p = plan(&src, &drive, to.as_deref())?;
         if !p.problems.is_empty() {
             return Err(p.problems.join("; "));
         }
@@ -1280,6 +1323,32 @@ fn main() {
 #[cfg(test)]
 mod move_tests {
     use super::*;
+    #[test]
+    fn a_picked_move_leaves_windows_and_other_accounts_alone() {
+        let prof = envp("USERPROFILE");
+        for p in [r"C:\", r"D:\", r"C:\Windows", r"C:\Windows\Fonts", r"C:\Program Files", r"C:\Program Files\App\bin", r"C:\ProgramData\x", r"C:\Users", r"C:\Users\Public", r"D:\$Recycle.Bin\x"] {
+            assert!(off_limits(Path::new(p)), "{p} should be refused");
+        }
+        assert!(off_limits(&prof));
+        for p in [r"C:\Recomp Library", r"C:\Games\x", r"E:\Games\rom\Recomp"] {
+            assert!(!off_limits(Path::new(p)), "{p} should be allowed");
+        }
+        assert!(!off_limits(&prof.join("Stuff")));
+        assert!(on_drive(Path::new(r"C:\a")) && !on_drive(Path::new(r"C:\a\..\b")) && !on_drive(Path::new(r"\\server\share")) && !on_drive(Path::new("a")));
+    }
+    #[test]
+    fn a_picked_folder_is_used_when_empty_and_entered_when_not() {
+        let root = std::env::temp_dir().join(format!("lighten-pick-{}", std::process::id()));
+        let (empty, full) = (root.join("empty"), root.join("full"));
+        fs::create_dir_all(&empty).unwrap();
+        fs::create_dir_all(full.join("x")).unwrap();
+        let src = Path::new(r"C:\Recomp Library");
+        assert_eq!(picked_dest(src, &empty), empty);
+        assert_eq!(picked_dest(src, &root.join("new")), root.join("new"));
+        assert_eq!(picked_dest(src, &full), full.join("Recomp Library"));
+        assert_eq!(picked_dest(src, Path::new(r"Q:\")), Path::new(r"Q:\Recomp Library"));
+        fs::remove_dir_all(&root).unwrap();
+    }
     #[test]
     fn a_copy_reports_progress_and_reads_the_same_through_a_link() {
         let root = std::env::temp_dir().join(format!("lighten-copy-{}", std::process::id()));

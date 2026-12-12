@@ -167,9 +167,9 @@ function vMove() {
       <div class="r"><button class="btn sm line" data-a="move" data-p="${esc(x.path)}" ${x.status === 'busy' || !S.moveDrive ? 'disabled' : ''}>Move…</button></div></div>`;
   }).join('') || `<div class="empty">${S.cands ? 'No folder over 100 MB qualifies.' : ''}</div>`;
   return `<div class="wrap">${head('Move to another drive', `Copies, verifies every file, then leaves a link so apps keep working. Anything unexpected rolls back.`,
-    dr.length ? `<select id="drv" aria-label="Destination drive">${opts}</select>` : '<span class="mut">No second drive found</span>')}
+    (dr.length ? `<select id="drv" aria-label="Destination drive">${opts}</select>` : '<span class="mut">No second drive found</span>') + '<button class="btn line" data-a="pickmove">Move a folder…</button>')}
     <div class="card"><div class="row mv h"><span>Folder</span><span>Location</span><span class="r">Size</span><span>Status</span><span></span></div>${S.cands ? rows : skeleton()}</div>
-    <p class="note">Folders already containing links, system folders and anything under 100 MB are not listed. Use Explore to pick other folders.</p></div>`;
+    <p class="note">Folders already containing links, system folders and anything under 100 MB are not listed. Use Move a folder to type any other folder and where it should go.</p></div>`;
 }
 
 async function loadExplore(path) {
@@ -292,33 +292,54 @@ listen('move-progress', (e) => {
 });
 dlg.addEventListener('cancel', (e) => { if ($('#mbar')) e.preventDefault(); }); // Esc must not hide a running move
 
-async function doMove(path) {
+// Any folder, to a destination the person types (both can be pasted from Explorer's address bar).
+function pickMove(src = '', to = '') {
+  openDlg(`<h3>Move a folder</h3>
+    <label class="field">Folder to move<input id="psrc" value="${esc(src)}" placeholder="C:\\Recomp Library" spellcheck="false"></label>
+    <label class="field">Move it to<input id="pdst" value="${esc(to)}" placeholder="E:\\Games\\Recomp" spellcheck="false"></label>
+    <p class="note">A link stays at the old path, so the app keeps working without changing its settings.</p>
+    <div class="foot"><button class="btn line" data-close>Cancel</button><button class="btn pri" id="go">Check</button></div>`);
+  $('#go').onclick = async () => {
+    const go = $('#go'), clean = (id) => $(id).value.trim().replace(/^"|"$/g, ''); // Explorer's "Copy as path" adds quotes
+    const s = clean('#psrc'), t = clean('#pdst');
+    if (!s || !t) return toast('Fill in both folders', true);
+    go.disabled = true; go.textContent = 'Checking…'; // measuring a big folder takes a while
+    await doMove(s, t);
+    go.disabled = false; go.textContent = 'Check';
+  };
+}
+// Checking a folder takes a while: an answer that arrives after the person has moved on is dropped.
+let planRun = 0;
+dlg.addEventListener('close', () => planRun++);
+async function doMove(path, to = null) {
   const dr = otherDrives();
-  if (!dr.length) return toast('No second drive found', true);
-  if (!dr.some((d) => d.letter === S.moveDrive)) S.moveDrive = dr[0].letter;
+  if (!to && !dr.length) return toast('No second drive found', true);
+  if (!to && !dr.some((d) => d.letter === S.moveDrive)) S.moveDrive = dr[0].letter;
   const show = async () => {
     let p;
-    try { p = await invoke('plan_move', { src: path, drive: S.moveDrive }); } catch (e) { return toast(String(e), true); }
-    const bad = p.problems.length;
+    const run = ++planRun, stale = () => run !== planRun || dlg.dataset.lock;
+    try { p = await invoke('plan_move', { src: path, drive: S.moveDrive || '', to }); } catch (e) { if (!stale()) toast(String(e), true); return; }
+    if (stale()) return;
+    const bad = p.problems.length, drive = p.dest.slice(0, 2);
     const sel = `<select id="mdrv" aria-label="Destination drive">${dr.map((d) => `<option value="${esc(d.letter)}" ${d.letter === S.moveDrive ? 'selected' : ''}>${esc(d.letter)} · ${txt(d.free)} free</option>`).join('')}</select>`;
-    openDlg(`<h3>Move this folder?</h3><p class="mut">From</p><div class="path">${esc(p.src)}</div><p class="mut">To drive ${sel}, a link stays at the original path</p><div class="path">${esc(p.dest)}</div>
+    openDlg(`<h3>Move this folder?</h3><p class="mut">From</p><div class="path">${esc(p.src)}</div><p class="mut">${to ? 'To (a link stays at the original path)' : `To drive ${sel}, a link stays at the original path`}</p><div class="path">${esc(p.dest)}</div>
       <p><b>${txt(p.bytes)}</b> · ${p.files.toLocaleString()} files · ${txt(p.dest_free)} free on destination</p>
       ${bad ? `<div class="problems">${p.problems.map(esc).join('<br>')}</div>` : `<ul><li>Close the app first if it uses this folder.</li><li>Every file is checked before the original is removed.</li><li>You can move it back from Moved folders.</li></ul>`}
-      <div class="foot"><button class="btn line" data-close>Cancel</button><button class="btn pri" id="go" ${bad ? 'disabled' : ''}>Move ${txt(p.bytes)}</button></div>`);
-    $('#mdrv').onchange = (ev) => { S.moveDrive = ev.target.value; show(); };
+      <div class="foot">${to ? '<button class="btn line" id="back">Back</button>' : ''}<button class="btn line" data-close>Cancel</button><button class="btn pri" id="go" ${bad ? 'disabled' : ''}>Move ${txt(p.bytes)}</button></div>`);
+    if (to) $('#back').onclick = () => pickMove(path, to); else $('#mdrv').onchange = (ev) => { S.moveDrive = ev.target.value; show(); };
     $('#go').onclick = async () => {
       dlg.dataset.lock = '1';
       openDlg(movingHtml('Moving…', p.src, ['copy', 'verify', 'swap', 'link', 'clean']));
       try {
-        await invoke('move_folder', { src: p.src, drive: S.moveDrive });
-        delete dlg.dataset.lock; dlg.close(); toast(`Moved ${txt(p.bytes)} to ${S.moveDrive}`);
+        await invoke('move_folder', { src: p.src, drive, to });
+        delete dlg.dataset.lock; dlg.close(); toast(`Moved ${txt(p.bytes)} to ${to ? p.dest : drive}`);
         S.cands = (S.cands || []).filter((x) => x.path.toLowerCase() !== p.src.toLowerCase());
         await refreshDrives();
       } catch (e) { delete dlg.dataset.lock; openDlg(`<h3>Not moved</h3><div class="problems">${esc(e)}</div><div class="foot"><button class="btn pri" data-close>Close</button></div>`); }
       render();
     };
   };
-  show();
+  return show();
 }
 async function doBack(path) {
   openDlg(`<h3>Move back?</h3><div class="path">${esc(path)}</div><p class="mut">Removes the link, copies everything back to this drive and checks it. Close the app first.</p>
@@ -375,6 +396,7 @@ document.addEventListener('click', async (e) => {
   const a = e.target.closest('[data-a]'); if (!a) return;
   const act = a.dataset.a;
   if (act === 'rescan') return S.cleanDrive === 'C:' ? scan() : loadDCats();
+  if (act === 'pickmove') return pickMove();
   if (act === 'goclean') { S.cleanDrive = 'C:'; S.sel = pickSel(S.cats); return go('clean'); }
   if (act === 'clean') return doClean();
   if (act === 'selall') return pick(groupIds('*'), true);

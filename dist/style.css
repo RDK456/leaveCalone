@@ -92,6 +92,8 @@ dialog .path{font:12px "Cascadia Mono",Consolas,monospace;background:var(--groun
 dialog ul{padding-left:18px;margin:10px 0;color:var(--muted)}
 dialog .problems{color:var(--pill-neg-ink);background:var(--pill-neg-bg);padding:10px 12px;border-radius:var(--r-ctl);margin:10px 0}
 dialog .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+.field{display:block;margin:12px 0;color:var(--muted);font-size:13px}
+.field input{display:block;width:100%;height:36px;margin-top:4px;border:1px solid var(--control);border-radius:var(--r-ctl);padding:0 10px;font:13px "Cascadia Mono",Consolas,monospace;background:var(--surface);color:var(--text)}
 #mbar{display:block;width:100%;height:10px;margin:16px 0 6px;accent-color:var(--hue)}
 #mstat{font-size:13px;font-variant-numeric:tabular-nums}
 .steps{list-style:none;padding:0;margin:12px 0}
