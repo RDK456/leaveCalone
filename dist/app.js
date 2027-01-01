@@ -86,6 +86,37 @@ function head(title, sub, acts) {
 }
 function skeleton() { return `<div class="card"><div class="row"><div class="skel"></div></div><div class="row"><div class="skel" style="width:40%"></div></div><div class="row"><div class="skel" style="width:50%"></div></div></div>`; }
 
+// The Overview in plain sentences: what can go, what can move, what changed, and where else to look.
+function summaryHtml() {
+  const names = (l) => l.slice(0, 3).map((x) => `${esc(x.name)} (${txt(x.bytes)})`).join(', ');
+  const go = (v, label) => `<button class="link" data-v="${v}">${label}</button>`;
+  const bySize = (a, b) => b.bytes - a.bytes;
+  const cats = (S.cats || []).filter((c) => c.bytes > 1048576).sort(bySize);
+  const free = cats.filter((c) => !c.busy), busy = cats.filter((c) => c.busy);
+  const del = !S.cats ? 'Checking…' : (free.length ? `<b>${txt(cleanable())}</b> is safe to delete. Biggest: ${names(free)}.` : 'Nothing needs cleaning.')
+    + (busy.length ? ` Close ${esc([...new Set(busy.map((c) => c.busy))].join(', '))} to clean ${txt(busy.reduce((a, c) => a + c.bytes, 0))} more.` : '');
+  const ready = (S.cands || []).filter((c) => c.status === 'ready').sort(bySize);
+  const move = !S.cands ? 'Measuring folders…' : !S.moveDrive ? 'There is no second drive to move to.'
+    : ready.length ? `<b>${txt(movable())}</b> can move to ${esc(S.moveDrive)} and keep working. Biggest: ${names(ready)}.` : 'No large folder is waiting to move.';
+  const g = S.growth, last = g?.series.at(-1), base = g?.series.find((s) => s[0] === g.base);
+  let changed = 'Nothing to compare yet. Lighten needs a second scan.';
+  if (last && base) {
+    const d = last[1] - base[1];
+    changed = Math.abs(d) < 104857600 ? `Free space on C: is about the same as on ${dateOf(g.base)}.`
+      : `C: has <b>${txt(Math.abs(d))} ${d > 0 ? 'more' : 'less'}</b> free space than on ${dateOf(g.base)}.`;
+    if (g.growers.length) changed += ` Grew most: ${g.growers.slice(0, 3).map((x) => `${esc(x[0])} (+${txt(x[1])})`).join(', ')}.`;
+  }
+  const done = (S.actions || [])[0];
+  if (done) changed += ` Last action: ${esc(done.what)}, ${txt(done.bytes)}, on ${dateOf(done.when)}.`;
+  const rows = [
+    ['Can delete', del, go('clean', 'Open Clean')],
+    ['Can move', move, go('move', 'Open Move')],
+    ['What changed', changed, ''],
+    ['More to do', `${go('find', 'Find')}: big files, duplicates, old installers. ${go('apps', 'Apps')}: remove or move programs you don't use. ${go('system', 'System')}: trim Windows files and startup apps. ${go('explore', 'Explore')}: see which folders are largest.`, ''],
+  ].map(([k, text, link]) => `<div class="row sum"><b>${k}</b><div>${text}</div><div class="r">${link}</div></div>`).join('');
+  return `<section><h2>Summary</h2><div class="card">${rows}</div></section>`;
+}
+
 function vOverview() {
   const c = cDrive();
   const sc = S.cats, cd = S.cands;
@@ -107,7 +138,7 @@ function vOverview() {
   const topMove = (cd || []).slice(0, 3);
   const rowsC = topClean.map((x) => `<div class="row sm2"><div class="n"><b>${esc(x.name)}</b><small>${esc(x.busy ? x.busy + ' is running' : 'Safe')}</small></div><div class="r">${fmt(x.bytes)}</div><div></div></div>`).join('') || `<div class="empty">${sc ? 'Nothing to clean.' : ''}</div>`;
   const rowsM = topMove.map((x) => `<div class="row sm2"><div class="n"><b>${esc(x.name)}</b><small>${esc(x.area)}</small></div><div class="r">${fmt(x.bytes)}</div><div class="r"><button class="btn sm line" data-a="move" data-p="${esc(x.path)}" ${x.status === 'busy' ? 'disabled' : ''}>Move</button></div></div>`).join('') || `<div class="empty">${cd ? 'Nothing large to move.' : ''}</div>`;
-  return `<div class="wrap">${head('Overview', finding, act)}${attentionHtml()}${kpis}
+  return `<div class="wrap">${head('Overview', finding, act)}${attentionHtml()}${kpis}${summaryHtml()}
     <section><h2>Drives</h2><div class="card">${drv || skeleton()}</div></section>
     ${growthHtml()}
     <section class="two"><div><h2>Largest cleanable <span><button class="link" data-v="clean">View all</button></span></h2><div class="card">${sc ? rowsC : skeleton()}</div></div>

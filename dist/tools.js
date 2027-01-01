@@ -208,6 +208,10 @@ document.addEventListener('click', async (e) => {
     const k = fa.dataset.fa;
     if (k === 'run') return findRun();
     if (k === 'do') return findDo();
+    if (k === 'browse') {
+      try { const p = await invoke('pick_folder', { start: S.find.root }); if (p) { S.find.root = p; render(); } } catch (er) { toast(String(er), true); }
+      return;
+    }
     if (k === 'all') { shownPaths().forEach((p) => S.find.sel.add(p)); return render(); }
     if (k === 'csv') { try { const p = await invoke('save_csv', { kind: S.find.tab, rows: csvRows() }); toast('Saved ' + p); invoke('reveal_file', { path: p }); } catch (er) { toast(String(er), true); } return; }
     if (k === 'reveal') return invoke('reveal_file', { path: fa.dataset.p });

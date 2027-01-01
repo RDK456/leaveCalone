@@ -5,6 +5,7 @@
 
 mod extra;
 mod more;
+mod picker;
 mod single;
 mod tools;
 mod launch;
@@ -660,7 +661,7 @@ fn picked_dest(src: &Path, to: &Path) -> PathBuf {
         _ => to.to_path_buf(),
     }
 }
-/// `to` is a destination folder the person typed. Without it the folder goes to `<drive>:\Lighten\…`.
+/// `to` is a destination folder the person typed. Without it the folder goes to `<drive>:\Lighten\â€¦`.
 fn plan(src: &str, drive: &str, to: Option<&str>) -> Result<MovePlan, String> {
     let src = PathBuf::from(src);
     let prof = envp("USERPROFILE");
@@ -1315,7 +1316,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![drives, scan_clean, clean, list_dir, move_candidates, plan_move, move_folder, moved_list, move_back, admin_task, open_in_explorer, find_links, adopt_link, get_settings, save_settings, check_schedule, last_scan, app_info, check_update, apply_update,
             tools::find_large, tools::find_dupes, tools::find_installers, tools::trash_files, tools::find_dev, tools::delete_dev, tools::reveal_file, tools::system_info, tools::system_task, tools::apps_list, tools::uninstall_app, tools::snapshot, tools::growth, tools::grew_in, tools::export_report, tools::install_state, tools::install_app, tools::uninstall_self,
             extra::disk_scan, extra::fast_dir, extra::disk_release, extra::onedrive_scan, extra::onedrive_free, extra::trash_log, extra::restore_trashed, extra::find_empty, extra::delete_empty, extra::find_shortcuts, extra::find_similar, extra::startup_list, extra::startup_set, extra::winsxs_analyze, extra::set_exclusions, extra::profile_dir, extra::hidden_space, extra::schedule_chkdsk,
-            more::cancel_scan, more::scan_progress, more::clean_history, more::save_csv, more::last_hidden, more::shell_menu_state, more::shell_menu_set, more::launch_path, more::ai_models])
+            more::cancel_scan, more::scan_progress, more::clean_history, more::save_csv, more::last_hidden, more::shell_menu_state, more::shell_menu_set, more::launch_path, more::ai_models, picker::pick_folder])
         .run(context)
         .expect("failed to start Lighten");
 }

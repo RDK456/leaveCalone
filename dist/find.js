@@ -62,7 +62,7 @@ function vFind() {
   const tabs = Object.entries(FT).map(([k, v]) => `${k === 'dev' ? '<span class="tsep" aria-hidden="true"></span>' : ''}<button class="tab ${f.tab === k ? 'on' : ''}" data-ft="${k}"${f.tab === k ? ' aria-current="true"' : ''}>${v}</button>`).join('');
   const undo = `<button class="btn line" data-ft="undo"${f.tab === 'undo' ? ' aria-current="true" disabled' : ''}>Recently deleted</button>`;
   const roots = driveRoots().map((r) => `<option value="${esc(r)}">`).join('');
-  const bar = `<div class="bar2">${cfg.includes('root') ? `<input class="t" id="f_root" list="roots" value="${esc(f.root)}" style="width:240px" aria-label="Folder to scan"><datalist id="roots">${roots}</datalist>` : ''}
+  const bar = `<div class="bar2">${cfg.includes('root') ? `<input class="t" id="f_root" list="roots" value="${esc(f.root)}" style="width:240px" aria-label="Folder to scan"><datalist id="roots">${roots}</datalist><button class="btn line" data-fa="browse">Browse…</button>` : ''}
     ${cfg.includes('min') ? `<select id="f_min" aria-label="Minimum size">${[10, 100, 500, 1000].map((m) => `<option value="${m}" ${f.min === m ? 'selected' : ''}>Over ${m >= 1000 ? '1 GB' : m + ' MB'}</option>`).join('')}</select>` : ''}
     ${cfg.includes('days') ? `<select id="f_days" aria-label="Older than">${[30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${f.days === d ? 'selected' : ''}>${f.tab === 'dev' ? 'Idle' : 'Older than'} ${d} days</option>`).join('')}</select>` : ''}
     ${cfg.includes('dist') ? `<select id="f_dist" aria-label="How alike"><option value="4" ${f.dist === 4 ? 'selected' : ''}>Near-identical</option><option value="8" ${f.dist === 8 ? 'selected' : ''}>Similar</option></select>` : ''}
